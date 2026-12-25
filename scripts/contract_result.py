@@ -44,11 +44,58 @@ def type_matches(value: Any, expected: str) -> bool:
     }.get(expected, True)
 
 
+def is_field_spec_contract(schema: Any) -> bool:
+    """Detect the organizer field-spec contract shape:
+    {"figure": {"type": "path", "required": true, "value": "figure.png"}, ...}
+    as opposed to a JSON-Schema object (which has properties/items/required
+    lists or a scalar "type" at the top level)."""
+    if not isinstance(schema, dict) or not schema:
+        return False
+    if any(key in schema for key in ("properties", "items", "fields", "enum", "const", "required", "minItems")):
+        return False
+    top_type = schema.get("type")
+    if isinstance(top_type, (str, list)):
+        return False
+    specs = 0
+    for value in schema.values():
+        if not isinstance(value, dict) or not isinstance(value.get("type"), str):
+            return False
+        specs += 1
+    return specs > 0
+
+
+def validate_field_specs(value: Any, schema: dict[str, Any], trail: str, errors: list[str]) -> None:
+    """Validate a result draft against organizer field-spec entries."""
+    if not isinstance(value, dict):
+        errors.append(f"{trail}: expected object with contract fields")
+        return
+    for field, spec in schema.items():
+        required = spec.get("required") is True
+        present = field in value and value[field] is not None
+        if required and not present:
+            errors.append(f"{trail}: missing required field {field!r}")
+            continue
+        if not present:
+            continue
+        field_value = value[field]
+        expected = spec.get("type")
+        if expected == "path":
+            if not isinstance(field_value, str) or not field_value.strip():
+                errors.append(f"{trail}.{field}: expected a nonempty path string")
+        elif isinstance(expected, str) and expected in {
+            "object", "array", "string", "number", "integer", "boolean", "null",
+        } and not type_matches(field_value, expected):
+            errors.append(f"{trail}.{field}: expected {expected}, got {type(field_value).__name__}")
+
+
 def validate_schema(value: Any, schema: Any, trail: str, errors: list[str]) -> None:
     if schema is None or schema is True:
         return
     if schema is False:
         errors.append(f"{trail}: schema forbids this value")
+        return
+    if is_field_spec_contract(schema):
+        validate_field_specs(value, schema, trail, errors)
         return
     if isinstance(schema, list):
         for index, item in enumerate(schema):
@@ -104,10 +151,10 @@ def looks_like_artifact_key(key: str) -> bool:
     lowered = key.lower()
     return (
         lowered in {"svg", "png", "preview", "figure", "image", "audit", "label_audit",
-                    "asset_map", "style_config", "config", "file", "path", "figures",
-                    "images", "previews", "files", "outputs"}
+                    "labels_check", "asset_map", "style_config", "config", "file", "path",
+                    "figures", "images", "previews", "files", "outputs"}
         or lowered.endswith(("_path", "_file", "_svg", "_png", "_preview", "_config",
-                             "_audit", "_map"))
+                             "_audit", "_map", "_check"))
         or lowered.endswith(("_paths", "_files"))
     )
 
